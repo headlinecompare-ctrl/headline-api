@@ -47,7 +47,7 @@ jobs:
         run: |
           unzip -Z dist/lambda.zip | awk 'NR>2 && $1 ~ /^-/ && $1 !~ /^-r..r..r../ {print; bad=1} END {exit bad}'
           unzip -l dist/lambda.zip | grep -q headline_api/certs/rds-global-bundle.pem
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: lambda-zip
           path: dist/lambda.zip
