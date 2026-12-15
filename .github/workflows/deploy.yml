@@ -39,7 +39,7 @@ jobs:
       TF_VAR_repository: ${{ github.server_url }}/${{ github.repository }}
       TF_IN_AUTOMATION: "true"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # full history, for the ancestry check below
 
