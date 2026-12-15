@@ -1,0 +1,33 @@
+# Checkov policy exceptions. Each one is a deliberate, reviewed decision for a
+# low-sensitivity personal-scale workload (the data is public news headlines). Anything
+# not listed here fails CI. Mirrors the collector's and analyzer's exceptions where they overlap.
+framework:
+  - terraform
+compact: true
+quiet: true
+skip-check:
+  # --- Customer-managed KMS keys ($1/key/month): AWS-managed encryption is on everywhere ---
+  - CKV_AWS_145   # S3 SSE-KMS (state bucket uses SSE-S3)
+  - CKV_AWS_158   # CloudWatch Logs KMS
+  - CKV_AWS_173   # Lambda env var CMK (env vars hold only a key's SHA-256, not the key)
+  - CKV_AWS_337   # SSM SecureString with the AWS-managed key (aws/ssm), not a CMK
+
+  # --- Retention / logging scope ---------------------------------------------------------
+  - CKV_AWS_338   # 1-year log retention: operational logs are kept 30 days
+  - CKV_AWS_18    # S3 access logging on the state bucket: CloudTrail (collector) covers it
+  - CKV_AWS_144   # S3 cross-region replication of state: versioning is enough here
+
+  # --- Lambda checks that don't fit this architecture ------------------------------------
+  - CKV_AWS_116   # DLQ: the API is invoked synchronously; migrations by CI, which reports failure
+  - CKV_AWS_115   # Reserved concurrency: API Gateway throttling caps load; the kill switch sets 0
+  - CKV_AWS_50    # Lambda X-Ray: in-VPC functions have no route to X-Ray without an endpoint
+  - CKV_AWS_272   # Code signing: the zip is built and deployed only by the protected CI pipeline
+
+  # --- API Gateway ------------------------------------------------------------------------
+  - CKV_AWS_309   # Route authorizer: the app checks a hashed API key (see docs/adr/0003)
+
+  # --- False positives / informational ----------------------------------------------------
+  - CKV2_AWS_62   # S3 event notifications: nothing consumes them
+  - CKV_AWS_356   # "*" resource: ENI, X-Ray and log-delivery APIs have no resource-level scoping;
+                  # kms:Decrypt is limited by a kms:ViaService condition
+  - CKV_AWS_111   # Same: ENI and log-delivery write APIs in the permissions boundary

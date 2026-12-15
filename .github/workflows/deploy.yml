@@ -1,0 +1,112 @@
+name: Deploy
+
+# Releases only: deploy when a version tag (v1.2.3) is pushed. Merging to main runs CI but
+# changes nothing in AWS. Manual runs are allowed, but only from a tag (see the guard on
+# the deploy job), so every deployment maps to a named, immutable release.
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+# Never run two applies at once; never cancel one midway.
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+
+  deploy:
+    name: Build & apply to prod
+    needs: ci
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    # The "production" environment can require a reviewer's approval, and it is the ONLY
+    # context the AWS apply role trusts (see infra/bootstrap).
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TF_VAR_repository: ${{ github.server_url }}/${{ github.repository }}
+      TF_IN_AUTOMATION: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history, for the ancestry check below
+
+      - name: Refuse tags that are not on main
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag ${GITHUB_REF_NAME} points at a commit that is not on main. Merge first, then tag."
+            exit 1
+          fi
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_APPLY_ROLE_ARN }}
+          aws-region: us-east-2
+
+      - uses: astral-sh/setup-uv@v7
+
+      - name: Build the Lambda package
+        run: ./scripts/build_lambda.sh
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+
+      - name: Refuse to deploy while the kill switch is on
+        run: |
+          STATE=$(aws ssm get-parameter --name /headline-collector/killswitch/state \
+            --query Parameter.Value --output text 2>/dev/null || echo '{"state":"active"}')
+          if echo "$STATE" | grep -q '"killed"'; then
+            echo "::error::The spending kill switch is on ($STATE). A deploy would re-enable the schedules. Resume it first: see 'Kill switch' in the headline-collector runbook."
+            exit 1
+          fi
+
+      - name: terraform init
+        working-directory: infra/envs/prod
+        run: terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+
+      - name: terraform plan
+        working-directory: infra/envs/prod
+        run: terraform plan -input=false -out=tfplan
+
+      - name: terraform apply
+        working-directory: infra/envs/prod
+        run: terraform apply -input=false tfplan
+
+      - name: Run database migrations
+        working-directory: infra/envs/prod
+        run: |
+          FN=$(terraform output -raw migrate_function_name)
+          RESULT=$(aws lambda invoke --function-name "$FN" --payload '{}' \
+            --cli-binary-format raw-in-base64-out /tmp/migrate.json)
+          echo "$RESULT"; cat /tmp/migrate.json; echo
+          if echo "$RESULT" | grep -q FunctionError; then
+            echo "::error::Migration failed"; exit 1
+          fi
+
+      - name: Smoke test - the live API answers a query
+        working-directory: infra/envs/prod
+        run: |
+          URL=$(terraform output -raw api_url)
+          KEY=$(aws ssm get-parameter --with-decryption --name "$(terraform output -raw api_key_parameter)" \
+                  --query Parameter.Value --output text)
+          echo "::add-mask::$KEY"
+          curl -sSf "$URL/health"; echo
+          curl -sS "$URL/graphql" -H "content-type: application/json" -H "x-api-key: $KEY" \
+            -d '{"query":"{ sources { id } latestRun { scheduledAt } }"}' | tee /tmp/smoke.json; echo
+          grep -q '"sources"' /tmp/smoke.json && ! grep -q '"errors"' /tmp/smoke.json
+          echo "API: $URL/graphql"

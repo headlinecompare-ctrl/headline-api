@@ -1,0 +1,49 @@
+[project]
+name = "headline-api"
+version = "0.1.0"
+description = "GraphQL API over the headlines collected by headline-collector and analysed by headline-analyzer."
+readme = "README.md"
+requires-python = ">=3.13"
+# Runtime dependencies go into the Lambda zip (scripts/build_lambda.sh).
+# boto3 is deliberately NOT listed here: the Lambda runtime provides it.
+dependencies = [
+    "fastapi>=0.115",
+    "strawberry-graphql>=0.260",
+    "mangum>=0.19",           # API Gateway (HTTP API) events -> ASGI
+    "psycopg[binary]>=3.2",
+    "tzdata>=2026.6",
+]
+
+[dependency-groups]
+dev = [
+    "boto3>=1.35",
+    "httpx>=0.28",            # FastAPI's TestClient
+    "pytest>=8.3",
+    "ruff>=0.8",
+    "uvicorn>=0.32",          # local development server (make dev)
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/headline_api"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+markers = ["integration: needs a real PostgreSQL (TEST_DATABASE_URL)"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "SIM"]
+ignore = ["S101"]  # asserts are fine in tests
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S"]
+"scripts/**" = ["S"]
